@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import math
-from typing import Annotated
+from typing import Annotated, Literal
 
 import cv2
 import numpy as np
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -20,7 +20,11 @@ from fermentation_analyzer.params import LIQUID_PRESETS, AnalysisParams
 from fermentation_analyzer.pipeline import preview_detection
 from fermentation_analyzer.render import annotate_frame, trajectory_map
 from fermentation_analyzer.tracking import Track
+from fermentation_analyzer.training_data import TrainingSetOptions
 from fermentation_analyzer.video import VideoError, read_frame
+from fermentation_analyzer.video_export import VideoExportOptions
+
+VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm", ".avi": "video/x-msvideo"}
 
 router = APIRouter(prefix="/api")
 
@@ -135,7 +139,9 @@ async def preview(request: Request, video_id: str, body: PreviewRequest) -> dict
         raise _errors(exc) from exc
     boxes = out["boxes"]
     diameters = [math.sqrt(w * h) for _, _, w, h, _ in boxes]
+    outlines = [None if poly is None else np.round(poly, 1).tolist() for poly in out["outlines"]]
     return {
+        "outlines": outlines,
         "count": len(boxes),
         "median_diameter_px": round(float(np.median(diameters)), 2) if diameters else None,
         "inference_ms": out["inference_ms"],
@@ -215,6 +221,7 @@ async def job_frame(
     trail: Annotated[int, Query(ge=0, le=500)] = 15,
     labels: bool = True,
     untracked: bool = True,
+    outline: Literal["contour", "ellipse", "none"] = "contour",
 ) -> Response:
     store = _store(request)
     try:
@@ -226,14 +233,17 @@ async def job_frame(
     if image is None:
         raise HTTPException(404, "No preview for this frame")
     run = view.run
-    det = run.det[run.det_step == step]
+    det_ids = np.flatnonzero(run.det_step == step)
     out = annotate_frame(
         image,
         scale=run.preview_scale,
         step=step,
         time_s=float(run.step_time[step]),
         index=view.index,
-        det=det,
+        det=run.det[det_ids],
+        det_ids=det_ids,
+        outlines=run.outlines,
+        outline=outline,
         roi=run.roi,
         line_y=view.result["summary"]["counting_line_y"],
         trail=trail,
@@ -241,6 +251,92 @@ async def job_frame(
         untracked=untracked,
     )
     return _jpeg(out)
+
+
+# ------------------------------------------------------- annotated video export
+@router.post("/jobs/{job_id}/video", tags=["results"])
+def start_video_export(request: Request, job_id: str, options: VideoExportOptions) -> dict:
+    """Render every analysed frame with the overlays into a video file (background task)."""
+    try:
+        return _store(request).start_export(job_id, options)
+    except Exception as exc:
+        raise _errors(exc) from exc
+
+
+@router.get("/jobs/{job_id}/video", tags=["results"])
+def video_export_status(request: Request, job_id: str) -> dict:
+    try:
+        return _store(request).export_status(job_id)
+    except Exception as exc:
+        raise _errors(exc) from exc
+
+
+@router.post("/jobs/{job_id}/video/cancel", tags=["results"])
+def cancel_video_export(request: Request, job_id: str) -> dict:
+    try:
+        return _store(request).cancel_export(job_id)
+    except Exception as exc:
+        raise _errors(exc) from exc
+
+
+@router.get("/jobs/{job_id}/video/file", tags=["results"])
+def video_export_file(request: Request, job_id: str, download: bool = False) -> FileResponse:
+    try:
+        path = _store(request).export_file(job_id)
+    except Exception as exc:
+        raise _errors(exc) from exc
+    media = VIDEO_TYPES.get(path.suffix, "application/octet-stream")
+    name = f"bubbles-{job_id[:8]}-annotated{path.suffix}"
+    disposition = "attachment" if download else "inline"
+    return FileResponse(path, media_type=media, filename=name, content_disposition_type=disposition)
+
+
+# ----------------------------------------------------- synthetic training sets
+@router.post("/training-sets", tags=["training"])
+def create_training_set(request: Request, options: TrainingSetOptions) -> dict:
+    """Generate synthetic bubble images with exact YOLO labels (background task)."""
+    return _store(request).start_training_set(options)
+
+
+@router.get("/training-sets", tags=["training"])
+def list_training_sets(request: Request) -> list[dict]:
+    return _store(request).list_training_sets()
+
+
+@router.get("/training-sets/{set_id}", tags=["training"])
+def training_set_status(request: Request, set_id: str) -> dict:
+    try:
+        return _store(request).training_status(set_id)
+    except Exception as exc:
+        raise _errors(exc) from exc
+
+
+@router.post("/training-sets/{set_id}/cancel", tags=["training"])
+def cancel_training_set(request: Request, set_id: str) -> dict:
+    try:
+        return _store(request).cancel_training_set(set_id)
+    except Exception as exc:
+        raise _errors(exc) from exc
+
+
+@router.get("/training-sets/{set_id}/file", tags=["training"])
+def training_set_file(request: Request, set_id: str) -> FileResponse:
+    try:
+        path = _store(request).training_file(set_id)
+    except Exception as exc:
+        raise _errors(exc) from exc
+    return FileResponse(
+        path, media_type="application/zip", filename=f"bubbles-synthetic-{set_id[:8]}.zip"
+    )
+
+
+@router.get("/training-sets/{set_id}/previews/{number}.jpg", tags=["training"])
+def training_set_preview(request: Request, set_id: str, number: int) -> FileResponse:
+    try:
+        path = _store(request).training_file(set_id, f"previews/{int(number)}.jpg")
+    except Exception as exc:
+        raise _errors(exc) from exc
+    return FileResponse(path, media_type="image/jpeg")
 
 
 @router.get("/jobs/{job_id}/trajectories.jpg", tags=["results"])

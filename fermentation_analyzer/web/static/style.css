@@ -194,3 +194,16 @@ tbody tr:hover { background: var(--surface-2); }
 .badge.done { color: var(--good); border-color: currentColor; }
 .badge.failed { color: var(--critical); border-color: currentColor; }
 .callout { background: var(--accent-soft); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin: 10px 0; }
+
+label.f.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); }
+label.f.inline select { width: auto; padding: 3px 6px; font-size: 12px; }
+.export-row {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  border-top: 1px solid var(--line); padding-top: 10px; margin-top: 2px;
+}
+.export-row select { width: auto; font-size: 12px; padding: 4px 6px; }
+#export-player { width: 100%; max-height: 70vh; border-radius: 8px; background: #000; }
+.training-fields { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.previews { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin-top: 12px; }
+.previews img { width: 100%; height: auto; border-radius: 6px; display: block; }
+code { font-size: 12px; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }

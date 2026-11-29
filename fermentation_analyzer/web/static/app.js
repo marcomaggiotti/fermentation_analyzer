@@ -29,7 +29,11 @@ async function request(path, options = {}) {
     let detail = response.statusText;
     try {
       const body = await response.json();
-      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      detail = typeof body.detail === "string"
+        ? body.detail
+        : Array.isArray(body.detail)
+          ? body.detail.map((e) => `${(e.loc || []).slice(-1)[0] ?? ""} ${e.msg}`.trim()).join("; ")
+          : JSON.stringify(body.detail);
     } catch { /* not JSON */ }
     throw new Error(detail);
   }
@@ -67,6 +71,7 @@ async function init() {
   bindSetupCanvas();
   bindViewer();
   loadRecent();
+  request("training-sets").then((sets) => sets[0] && showTraining(sets[0])).catch(() => {});
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => state.result && renderCharts());
 }
 
@@ -344,11 +349,17 @@ function drawSetup() {
 
   ctx.strokeStyle = "#3dff8f";
   ctx.lineWidth = Math.max(1, ratio);
-  for (const [cx, cy, w, h] of state.preview) {
+  state.preview.forEach(([cx, cy, w, h], i) => {
+    const outline = state.previewOutlines?.[i];
     ctx.beginPath();
-    ctx.ellipse(cx * s, cy * s, Math.max(1.5, (w / 2) * s), Math.max(1.5, (h / 2) * s), 0, 0, Math.PI * 2);
+    if (outline) {
+      outline.forEach(([x, y], k) => (k ? ctx.lineTo(x * s, y * s) : ctx.moveTo(x * s, y * s)));
+      ctx.closePath();
+    } else {
+      ctx.ellipse(cx * s, cy * s, Math.max(1.5, (w / 2) * s), Math.max(1.5, (h / 2) * s), 0, 0, Math.PI * 2);
+    }
     ctx.stroke();
-  }
+  });
   if (state.calib.length) {
     ctx.strokeStyle = "#ff4fd8";
     ctx.fillStyle = "#ff4fd8";
@@ -367,6 +378,7 @@ async function testDetection() {
   try {
     const out = await postJSON(`videos/${state.video.id}/preview`, { frame: state.frameIndex, params: currentParams() });
     state.preview = out.detections;
+    state.previewOutlines = out.outlines;
     const d = out.median_diameter_px ? `, median ${fmt(out.median_diameter_px)} px` : "";
     $("test-result").textContent = `${out.count} bubbles${d} · ${fmt(out.inference_ms)} ms`;
     drawSetup();
@@ -442,6 +454,7 @@ async function loadResults() {
   slider.value = 0;
   showFrame(0);
   $("map-img").src = api(`jobs/${state.jobId}/trajectories.jpg?v=${Date.now()}`);
+  showExport(await request(`jobs/${state.jobId}/video`));
 }
 
 function renderResults() {
@@ -743,6 +756,7 @@ $("recompute").addEventListener("click", async () => {
     renderResults();
     showFrame(+$("viewer-slider").value);
     $("map-img").src = api(`jobs/${state.jobId}/trajectories.jpg?v=${Date.now()}`);
+    showExport(await request(`jobs/${state.jobId}/video`));
     $("re-status").textContent = "Updated.";
   } catch (err) {
     $("re-status").textContent = err.message;
@@ -753,10 +767,19 @@ $("recompute").addEventListener("click", async () => {
 });
 
 // ----------------------------------------------------------------- viewer
+function viewOptions() {
+  return {
+    outline: $("opt-outline").value,
+    trail: $("opt-trails").checked ? 20 : 0,
+    labels: $("opt-labels").checked,
+    untracked: $("opt-untracked").checked,
+  };
+}
+
 function frameUrl(position) {
   const step = state.frames.steps[position];
-  const trail = $("opt-trails").checked ? 20 : 0;
-  return api(`jobs/${state.jobId}/frames/${step}.jpg?trail=${trail}&labels=${$("opt-labels").checked}&untracked=${$("opt-untracked").checked}&v=${state.result.summary.unique_bubbles}`);
+  const query = new URLSearchParams({ ...viewOptions(), v: state.result.summary.unique_bubbles });
+  return api(`jobs/${state.jobId}/frames/${step}.jpg?${query}`);
 }
 
 function showFrame(position) {
@@ -768,7 +791,9 @@ function showFrame(position) {
 
 function bindViewer() {
   $("viewer-slider").addEventListener("input", () => showFrame(+$("viewer-slider").value));
-  ["opt-trails", "opt-labels", "opt-untracked"].forEach((id) => $(id).addEventListener("change", () => showFrame(+$("viewer-slider").value)));
+  ["opt-outline", "opt-trails", "opt-labels", "opt-untracked"].forEach((id) => $(id).addEventListener("change", () => showFrame(+$("viewer-slider").value)));
+  $("export-video").addEventListener("click", startExport);
+  $("export-cancel").addEventListener("click", () => request(`jobs/${state.jobId}/video/cancel`, { method: "POST" }));
   $("play").addEventListener("click", () => {
     state.playing = !state.playing;
     $("play").textContent = state.playing ? "❚❚" : "▶";
@@ -795,6 +820,115 @@ async function playNext() {
   $("viewer-img").src = image.src;
   $("viewer-time").textContent = `t = ${fmt(state.frames.times[position], 4)} s · frame ${state.frames.frame_index[position]}`;
   setTimeout(playNext, Math.max(0, 66 - (performance.now() - started)));
+}
+
+// ------------------------------------------------------------ video export
+const megabytes = (bytes) => `${(bytes / 1048576).toFixed(bytes < 10485760 ? 1 : 0)} MB`;
+
+async function startExport() {
+  const width = $("export-width").value;
+  const options = {
+    ...viewOptions(),
+    hud: $("export-hud").checked,
+    guides: $("export-guides").checked,
+    max_width: width ? Number(width) : null,
+  };
+  try {
+    showExport(await postJSON(`jobs/${state.jobId}/video`, options));
+  } catch (err) {
+    $("export-status").textContent = err.message;
+    $("export-status").classList.add("error");
+  }
+}
+
+function showExport(status) {
+  const running = status.state === "queued" || status.state === "running";
+  const done = status.state === "done";
+  $("export-video").disabled = running;
+  $("export-cancel").classList.toggle("hidden", !running);
+  $("export-download").classList.toggle("hidden", !done);
+  $("export-status").classList.toggle("error", status.state === "failed");
+  const player = $("export-player");
+  if (running) {
+    $("export-status").textContent = `Rendering… ${Math.round(status.progress * 100)}%`;
+    clearTimeout(state.exportTimer);
+    const jobId = state.jobId;
+    state.exportTimer = setTimeout(async () => {
+      if (jobId === state.jobId) showExport(await request(`jobs/${jobId}/video`));
+    }, 700);
+  } else if (done) {
+    const url = api(`jobs/${state.jobId}/video/file`);
+    $("export-status").textContent = `${status.width}×${status.height}, ${status.frames} frames at ${fmt(status.fps)} fps, ${status.codec}, ${megabytes(status.size_bytes)}`;
+    $("export-download").href = `${url}?download=true`;
+    $("export-download").textContent = `Download ${status.file.split(".").pop().toUpperCase()}`;
+    const src = `${url}?v=${status.finished_at}`;
+    if (status.browser_playable && player.dataset.src !== src) {
+      player.dataset.src = src;
+      player.src = src;
+    }
+    player.classList.toggle("hidden", !status.browser_playable);
+  } else {
+    $("export-status").textContent = status.state === "failed" ? `Export failed: ${status.error}` : status.state === "cancelled" ? "Export cancelled" : "";
+    player.classList.add("hidden");
+    player.removeAttribute("src");
+    delete player.dataset.src;
+  }
+}
+
+// --------------------------------------------------------- training sets
+function trainingOptions() {
+  const number = (id) => Number($(id).value);
+  return {
+    images: number("ts-images"),
+    width: number("ts-width"),
+    height: number("ts-height"),
+    min_diameter_px: number("ts-min"),
+    max_diameter_px: number("ts-max"),
+    density: $("ts-density").value,
+    empty_fraction: number("ts-empty") / 100,
+    val_fraction: number("ts-val") / 100,
+    frames_per_scene: number("ts-per-scene"),
+    seed: number("ts-seed"),
+  };
+}
+
+$("ts-generate").addEventListener("click", async () => {
+  try {
+    showTraining(await postJSON("training-sets", trainingOptions()));
+  } catch (err) {
+    $("ts-status").textContent = err.message;
+    $("ts-status").classList.add("error");
+  }
+});
+$("ts-cancel").addEventListener("click", () => state.trainingId && request(`training-sets/${state.trainingId}/cancel`, { method: "POST" }));
+
+function showTraining(status) {
+  state.trainingId = status.id;
+  const running = status.state === "queued" || status.state === "running";
+  const done = status.state === "done";
+  $("ts-generate").disabled = running;
+  $("ts-cancel").classList.toggle("hidden", !running);
+  $("ts-download").classList.toggle("hidden", !done);
+  $("ts-status").classList.toggle("error", status.state === "failed");
+  if (running) {
+    $("ts-status").textContent = `Generating… ${Math.round(status.progress * 100)}%`;
+    $("ts-previews").replaceChildren();
+    setTimeout(async () => showTraining(await request(`training-sets/${status.id}`)), 700);
+  } else if (done) {
+    $("ts-status").textContent = `${status.images} images (${status.train} train / ${status.val} validation), ${status.boxes} bubbles, ${status.empty} empty · ${megabytes(status.size_bytes)}`;
+    $("ts-download").href = api(`training-sets/${status.id}/file`);
+    $("ts-previews").replaceChildren(
+      ...Array.from({ length: status.previews }, (_, i) => {
+        const img = document.createElement("img");
+        img.src = api(`training-sets/${status.id}/previews/${i}.jpg`);
+        img.alt = `Synthetic training image ${i + 1} with its labels`;
+        img.loading = "lazy";
+        return img;
+      }),
+    );
+  } else {
+    $("ts-status").textContent = status.state === "failed" ? `Failed: ${status.error}` : "Cancelled";
+  }
 }
 
 init().catch((err) => setVideoStatus(`Cannot start: ${err.message}`, true));

@@ -23,6 +23,8 @@ dependencies = [
     "scipy>=1.11",
     "opencv-python-headless>=4.8",
     "pillow>=10.0",
+    # ffmpeg binary (with H.264) for the annotated video export, on every platform.
+    "imageio-ffmpeg>=0.5",
 ]
 
 [project.optional-dependencies]

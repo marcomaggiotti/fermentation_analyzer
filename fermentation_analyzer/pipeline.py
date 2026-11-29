@@ -19,6 +19,7 @@ from PIL import Image
 
 from fermentation_analyzer.detection import build_service
 from fermentation_analyzer.metrics import compute_metrics
+from fermentation_analyzer.outlines import Outlines
 from fermentation_analyzer.params import AnalysisParams
 from fermentation_analyzer.tracking import Track, track_detections
 from fermentation_analyzer.video import (
@@ -51,6 +52,7 @@ class DetectionRun:
     inference_ms: float = 0.0
     preview_steps: list[int] = field(default_factory=list)
     preview_scale: float = 1.0
+    outlines: Outlines | None = None  # bubble polygons, when the detector gives them
 
     @property
     def step_time(self) -> np.ndarray:
@@ -69,6 +71,11 @@ class DetectionRun:
             frame_index=self.frame_index,
             det_step=self.det_step,
             det=self.det,
+            **(
+                {"outline_offsets": self.outlines.offsets, "outline_points": self.outlines.points}
+                if self.outlines is not None
+                else {}
+            ),
         )
         meta = {
             "video": self.video.to_dict(),
@@ -99,6 +106,9 @@ class DetectionRun:
             inference_ms=meta["inference_ms"],
             preview_steps=meta["preview_steps"],
             preview_scale=meta["preview_scale"],
+            outlines=Outlines(arrays["outline_offsets"], arrays["outline_points"])
+            if "outline_offsets" in arrays.files
+            else None,
         )
 
 
@@ -167,6 +177,7 @@ def run_detection(
 
     steps: list[int] = []
     boxes: list[tuple[float, ...]] = []
+    polygons: list[np.ndarray | None] = []
     frame_index: list[int] = []
     preview_steps: list[int] = []
     inference_ms = 0.0
@@ -180,6 +191,7 @@ def run_detection(
             cx, cy, w, h = transform.to_original(detection.box)
             steps.append(step)
             boxes.append((cx, cy, w, h, detection.confidence))
+            polygons.append(_outline(detection, transform))
         frame_index.append(index)
         if preview_dir and step % preview_every == 0:
             small = (
@@ -213,6 +225,7 @@ def run_detection(
         inference_ms=round(inference_ms / max(len(frame_index), 1), 2),
         preview_steps=preview_steps,
         preview_scale=preview_scale,
+        outlines=Outlines.pack(polygons),
     )
     if out_dir:
         run.save(out_dir)
@@ -222,6 +235,14 @@ def run_detection(
                 cv2.imwrite(str(out_dir / "background.png"), background.astype(np.uint8))
     report("Detection done", 1.0)
     return run
+
+
+def _outline(detection, transform: FrameTransform) -> np.ndarray | None:
+    """The detection's polygon in original pixels (built-in detector), else None."""
+    contour = getattr(detection, "contour", None)
+    if contour is None or len(contour) < 3:
+        return None
+    return transform.points_to_original(contour)
 
 
 def analyze_run(run: DetectionRun, params: AnalysisParams) -> tuple[dict, list[Track]]:
@@ -265,4 +286,11 @@ def preview_detection(video_path: str | Path, params: AnalysisParams, frame: int
     image = Image.fromarray(cv2.cvtColor(transform.apply(image_bgr), cv2.COLOR_BGR2RGB))
     result = service.detect_in_image(image)
     boxes = [transform.to_original(d.box) + (d.confidence,) for d in result.detections]
-    return {"frame": image_bgr, "boxes": boxes, "roi": roi, "inference_ms": result.inference_ms}
+    outlines = [_outline(d, transform) for d in result.detections]
+    return {
+        "frame": image_bgr,
+        "boxes": boxes,
+        "outlines": outlines,
+        "roi": roi,
+        "inference_ms": result.inference_ms,
+    }

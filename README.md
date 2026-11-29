@@ -45,18 +45,29 @@ ground truth) or drop your own video, then:
    shows what the detector finds on the current frame.
 2. **Analyse**: detection, tracking and measurement run in the background with a progress bar.
 3. **Explore**: summary figures, the tracked video frame by frame, a trajectory map,
-   charts, a nucleation-site table and a per-bubble table.
-4. **Recompute**: change the scale, capture fps, counting line, tracking or liquid
+   charts, a nucleation-site table and a per-bubble table. **Outline** draws each bubble's
+   detected **contour**, its fitted ellipse, or nothing.
+4. **Export video**: every analysed frame with the drawings (outlines, numbers, paths,
+   region, counting line, time and count) as an H.264 MP4 that plays in browsers, Windows,
+   macOS, PowerPoint and phones. It is drawn as the viewer shows it, at the original size
+   or downscaled.
+5. **Recompute**: change the scale, capture fps, counting line, tracking or liquid
    properties. The stored detections are reused, so this takes a fraction of a second.
-5. **Download**: per-bubble CSV, per-detection CSV, full JSON, and a YOLO training set.
+6. **Download**: per-bubble CSV, per-detection CSV, full JSON, and a YOLO training set.
+
+The **Synthetic training images** card at the bottom makes labelled bubble images for
+training a detection model ([below](#synthetic-training-images)).
 
 Command line, without the web app:
 
 ```bash
-python -m fermentation_analyzer.cli analyze my_video.mp4 --px-per-mm 12.5 --out results/
+python -m fermentation_analyzer.cli analyze my_video.mp4 --px-per-mm 12.5 --out results/ --annotated-video
+python -m fermentation_analyzer.cli training-set bubbles-synthetic.zip --images 2000 --size 640x480
 python -m fermentation_analyzer.cli demo-video demo.mp4 --duration 10
 python -m fermentation_analyzer.cli serve --port 8080
 ```
+
+`--annotated-video` also writes `results/annotated.mp4` (`--outline contour|ellipse|none`).
 
 (`fermentation-analyzer …` is the same command when pip's script folder is on the PATH.)
 
@@ -107,6 +118,40 @@ python -m training.finetune --data datasets/bubbles/dataset.yaml --base yolo11n.
 Then pick **Engine model in-process** with weights `runs/bubbles-v1/weights/best.pt`.
 A trained model helps with foam, cloudy liquids, uneven lighting or a moving camera,
 where background subtraction struggles. Small bubbles need a larger input size (`--imgsz 960`).
+
+### Synthetic training images
+
+**Generate training set** (web page, bottom card), the `training-set` command or
+`POST /api/training-sets` produces bubble images with **exact** labels, because they come
+from the simulation itself. The output is a ready Ultralytics dataset:
+
+```
+dataset.yaml  classes.txt  README.txt  scenes.json
+images/train/*.jpg  labels/train/*.txt   images/val/*.jpg  labels/val/*.txt
+```
+
+Each scene is randomised, so a model learns bubbles rather than one video:
+
+- **Liquid:** colour (amber, pale, dark beer, red and white wine, cider, kombucha, clear),
+  brightness, haze.
+- **Glass:** shading and reflections.
+- **Bubbles:** rim darkness, highlight and core brightness, sizes within your pixel range,
+  density (nucleation trains and free bubbles), overlaps.
+- **Camera:** defocus, sensor noise, flicker and JPEG quality.
+- **Labels:** bubbles cut by the image edge are labelled when at least 40% is visible.
+- **Empty images** (5% by default) teach what is not a bubble.
+- **Train / validation:** split by scene, so validation shows how the model generalises.
+
+Train with the engine, in a checkout of detect_image_engine:
+
+```bash
+python -m training.finetune --data bubbles-synthetic/dataset.yaml --base yolo11n.pt \
+    --epochs 60 --name bubbles-syn
+```
+
+Then continue from `runs/bubbles-syn/weights/best.pt` on a few hundred of your own frames
+(**YOLO training set** download, corrected). Synthetic pre-training plus a little real
+data usually beats either alone.
 
 ## What is measured
 
@@ -204,9 +249,13 @@ Interactive docs at `/docs`. Main endpoints:
 | `GET` | `/api/jobs/{id}` | Status and progress |
 | `GET` | `/api/jobs/{id}/result` | Full result (summary, series, timeline, histograms, profiles, sites, tracks) |
 | `POST` | `/api/jobs/{id}/reanalyze` | New scale / timing / tracking / liquid on the stored detections |
-| `GET` | `/api/jobs/{id}/frames/{step}.jpg` | Annotated frame (`trail`, `labels`, `untracked`) |
+| `GET` | `/api/jobs/{id}/frames/{step}.jpg` | Annotated frame (`outline=contour\|ellipse\|none`, `trail`, `labels`, `untracked`) |
 | `GET` | `/api/jobs/{id}/trajectories.jpg` | Trajectory map |
 | `GET` | `/api/jobs/{id}/export/{tracks.csv, detections.csv, result.json, yolo_dataset.zip}` | Downloads |
+| `POST` | `/api/jobs/{id}/video` | Render the annotated video: `{"outline": "contour", "trail": 20, "labels": true, "untracked": false, "hud": true, "guides": true, "max_width": 1920}` |
+| `GET` | `/api/jobs/{id}/video`, `/api/jobs/{id}/video/file` | Export progress; the video file (`?download=true` to save it) |
+| `POST` | `/api/training-sets` | Generate synthetic training images (`TrainingSetOptions`) |
+| `GET` | `/api/training-sets/{id}`, `/api/training-sets/{id}/file` | Progress; the dataset zip |
 
 `params` is an `AnalysisParams` object (`fermentation_analyzer/params.py`). Any field left
 out takes its default: `roi`, `counting_line_y`, `calibration`, `detector`, `sampling`,
@@ -234,19 +283,23 @@ docker run -p 8080:8080 -v "$PWD/data:/data" fermentation-analyzer
 
 ```
 fermentation_analyzer/
-  detection/   opencv_bubbles.py (engine backend), remote.py (engine over HTTP), factory.py
-  video.py     probing, sequential frame sampling, temporal-median background
-  tracking.py  flow estimate (displacement histogram) + constant-velocity Hungarian tracker
-  metrics.py   per-bubble and aggregate characteristics, nucleation sites, timeline, profiles
-  physics.py   Reynolds / Eötvös / drag, Tomiyama terminal velocity, CO₂ density, viscosity fit
-  pipeline.py  video → stored detections → tracks → metrics
-  synthetic.py synthetic fermentation videos with ground truth
-  render.py    annotated frames, trajectory map
-  export.py    CSV, YOLO dataset
-  jobs.py      videos and background jobs on disk
-  web/         FastAPI app and the single-page UI (vanilla JS, Chart.js vendored)
+  detection/        opencv_bubbles.py (engine backend, returns contours), remote.py, factory.py
+  video.py          probing, sequential frame sampling, temporal-median background
+  tracking.py       flow estimate (displacement histogram) + constant-velocity Hungarian tracker
+  metrics.py        per-bubble and aggregate characteristics, nucleation sites, timeline, profiles
+  physics.py        Reynolds / Eötvös / drag, Tomiyama terminal velocity, CO₂ density, viscosity fit
+  pipeline.py       video → stored detections (+ contours) → tracks → metrics
+  outlines.py       bubble contours stored next to the detections
+  render.py         annotated frames (contour / ellipse), trajectory map
+  video_export.py   annotated video: ffmpeg H.264 (imageio-ffmpeg), OpenCV fallback
+  synthetic.py      synthetic fermentation scenes and videos with ground truth
+  training_data.py  randomised synthetic training images with exact YOLO labels
+  export.py         CSV, YOLO dataset from an analysis
+  jobs.py           videos, analysis jobs, exports and training sets on disk (background threads)
+  web/              FastAPI app and the single-page UI (vanilla JS, Chart.js vendored)
   cli.py
-tests/         detector, tracker, physics, pipeline vs ground truth, API, remote engine
+tests/              detector, tracker, physics, pipeline vs ground truth, outlines, video export,
+                    training data, API, remote engine
 ```
 
 ## Development

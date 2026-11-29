@@ -194,10 +194,34 @@
           <button id="play" aria-label="Play">▶</button>
           <input type="range" id="viewer-slider" min="0" max="0" value="0" aria-label="Frame">
           <span class="small muted" id="viewer-time" style="min-width:110px"></span>
+          <label class="f small inline">Outline
+            <select id="opt-outline">
+              <option value="contour">Contour</option>
+              <option value="ellipse">Ellipse</option>
+              <option value="none">None</option>
+            </select>
+          </label>
           <label class="f check small"><input type="checkbox" id="opt-trails" checked>Trails</label>
           <label class="f check small"><input type="checkbox" id="opt-labels" checked>Numbers</label>
-          <label class="f check small"><input type="checkbox" id="opt-untracked" checked>Untracked</label>
+          <label class="f check small"><input type="checkbox" id="opt-untracked">Untracked</label>
         </div>
+        <div class="export-row">
+          <strong>Export video</strong>
+          <span class="small muted">every analysed frame, drawn as above</span>
+          <select id="export-width" aria-label="Video size">
+            <option value="1920">Up to 1920 px wide</option>
+            <option value="">Original size</option>
+            <option value="1280">Up to 1280 px wide</option>
+            <option value="960">Up to 960 px wide</option>
+          </select>
+          <label class="f check small"><input type="checkbox" id="export-hud" checked>Time &amp; count</label>
+          <label class="f check small"><input type="checkbox" id="export-guides" checked>Region &amp; line</label>
+          <button class="primary" id="export-video">Export video</button>
+          <button id="export-cancel" class="hidden">Cancel</button>
+          <span class="small" id="export-status"></span>
+          <a class="button hidden" id="export-download" download>Download</a>
+        </div>
+        <video id="export-player" class="hidden" controls muted playsinline preload="metadata"></video>
       </div>
       <div class="viewer hidden" id="viewer-map">
         <img id="map-img" alt="Trajectory map">
@@ -290,6 +314,39 @@
       <div class="table-wrap"><table id="tracks-table"></table></div>
       <button id="tracks-more" class="hidden" style="margin-top:8px">Show all</button>
     </section>
+  </section>
+
+  <!-- Synthetic training data -->
+  <section class="card" id="training">
+    <h2>Synthetic training images</h2>
+    <p class="sub">Randomised synthetic bubble images with exact labels, as a ready YOLO dataset for the detection engine's fine-tuning. Liquid colour, lighting, glass reflections, bubble look, size, density, blur and noise vary from scene to scene; train and validation images come from different scenes.</p>
+    <div class="fields training-fields">
+      <label class="f">Images<input type="number" id="ts-images" min="1" max="20000" step="1" value="300"></label>
+      <label class="f">Width (px)<input type="number" id="ts-width" min="160" max="1920" step="32" value="640"></label>
+      <label class="f">Height (px)<input type="number" id="ts-height" min="120" max="1920" step="32" value="480"></label>
+      <label class="f">Min bubble (px)<input type="number" id="ts-min" min="2" step="1" value="4"></label>
+      <label class="f">Max bubble (px)<input type="number" id="ts-max" min="3" step="1" value="40"></label>
+      <label class="f">Density
+        <select id="ts-density">
+          <option value="mixed">Mixed</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+      </label>
+      <label class="f">Empty images (%)<input type="number" id="ts-empty" min="0" max="50" step="1" value="5"></label>
+      <label class="f">Validation (%)<input type="number" id="ts-val" min="0" max="50" step="1" value="20"></label>
+      <label class="f">Images per scene<input type="number" id="ts-per-scene" min="1" max="50" step="1" value="4"></label>
+      <label class="f">Seed<input type="number" id="ts-seed" step="1" value="0"></label>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="ts-generate">Generate training set</button>
+      <button id="ts-cancel" class="hidden">Cancel</button>
+      <span class="small" id="ts-status"></span>
+      <a class="button hidden" id="ts-download" download>Download dataset (.zip)</a>
+    </div>
+    <div class="previews" id="ts-previews"></div>
+    <p class="small muted">Train: <code>python -m training.finetune --data &lt;unzipped folder&gt;/dataset.yaml --base yolo11n.pt --epochs 60</code> in a checkout of detect_image_engine, then pick <em>Engine model in-process</em> with the resulting <code>best.pt</code>. Fine-tuning further on your own corrected frames (<em>YOLO training set</em> download) adapts it to your vessel and lighting.</p>
   </section>
 </main>
 </body>

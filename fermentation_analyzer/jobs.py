@@ -2,7 +2,8 @@
 
 data/videos/<id>/video.<ext>, meta.json
 data/jobs/<id>/params.json, status.json, detections.{npz,json}, frames/*.jpg,
-               result.json, tracks.npz, background.png
+               result.json, tracks.npz, background.png, export/ (annotated video)
+data/training/<id>/bubbles-synthetic.zip, previews/*.jpg, status.json
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +32,13 @@ from fermentation_analyzer.pipeline import (
 )
 from fermentation_analyzer.render import TrackIndex
 from fermentation_analyzer.synthetic import SyntheticConfig, generate
+from fermentation_analyzer.training_data import TrainingSetOptions, build_training_set
 from fermentation_analyzer.video import VideoError, probe
+from fermentation_analyzer.video_export import (
+    ExportCancelled,
+    VideoExportOptions,
+    export_annotated_video,
+)
 
 ID = re.compile(r"^[0-9a-f]{32}$")
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".mpg", ".mpeg", ".wmv"}
@@ -64,12 +72,17 @@ class Store:
         self.root = Path(root)
         self.videos = self.root / "videos"
         self.jobs = self.root / "jobs"
-        self.videos.mkdir(parents=True, exist_ok=True)
-        self.jobs.mkdir(parents=True, exist_ok=True)
+        self.training = self.root / "training"
+        for folder in (self.videos, self.jobs, self.training):
+            folder.mkdir(parents=True, exist_ok=True)
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="analysis")
+        # Video exports and training sets: separate queue, so they do not wait for analyses.
+        self._task_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="task")
         self._lock = threading.Lock()
         self._cancel: dict[str, threading.Event] = {}
         self._status: dict[str, dict] = {}
+        self._tasks: dict[Path, dict] = {}  # status file -> status
+        self._task_cancel: dict[Path, threading.Event] = {}
         self._views: OrderedDict[str, JobView] = OrderedDict()
         self._recover()
 
@@ -211,6 +224,7 @@ class Store:
         params = params.model_copy(
             update={"detector": old.detector, "sampling": old.sampling, "roi": old.roi}
         )
+        self._drop_export(job_id)  # drawn with the previous tracks
         return self._analyze(job_id, view.run, params)
 
     def cancel(self, job_id: str) -> dict:
@@ -257,6 +271,160 @@ class Store:
     def job_dir(self, job_id: str) -> Path:
         return self.jobs / _check_id(job_id)
 
+    # --------------------------------------------------------- annotated video
+    def start_export(self, job_id: str, options: VideoExportOptions) -> dict:
+        view = self.view(job_id)
+        video_path = self.video_path(self.status(job_id)["video_id"])
+        folder = self.job_dir(job_id) / "export"
+        line_y = view.result["summary"]["counting_line_y"]
+
+        def work(progress, cancel) -> dict:
+            for old in folder.glob("annotated.*"):
+                old.unlink()
+            return export_annotated_video(
+                view.run,
+                view.index,
+                line_y,
+                video_path,
+                folder / "annotated",
+                options,
+                progress=progress,
+                cancel=cancel,
+            )
+
+        return self._start_task(folder, work, options=options.model_dump())
+
+    def export_status(self, job_id: str) -> dict:
+        self.status(job_id)  # 404 for unknown jobs
+        return self._task_status(self.job_dir(job_id) / "export")
+
+    def export_file(self, job_id: str) -> Path:
+        status = self.export_status(job_id)
+        if status["state"] != "done":
+            raise NotFoundError("No exported video")
+        return self.job_dir(job_id) / "export" / status["file"]
+
+    def cancel_export(self, job_id: str) -> dict:
+        return self._cancel_task(self.job_dir(job_id) / "export")
+
+    def _drop_export(self, job_id: str) -> None:
+        folder = self.job_dir(job_id) / "export"
+        self._cancel_task(folder)
+        with self._lock:
+            self._tasks.pop(folder, None)
+        shutil.rmtree(folder, ignore_errors=True)
+
+    # --------------------------------------------------- synthetic training sets
+    def start_training_set(self, options: TrainingSetOptions) -> dict:
+        set_id = uuid.uuid4().hex
+        folder = self.training / set_id
+
+        def work(progress, cancel) -> dict:
+            return build_training_set(
+                folder / "bubbles-synthetic.zip",
+                options,
+                previews=folder / "previews",
+                progress=progress,
+                cancel=cancel,
+            )
+
+        return self._start_task(folder, work, id=set_id, options=options.model_dump())
+
+    def training_status(self, set_id: str) -> dict:
+        folder = self.training / _check_id(set_id)
+        status = self._task_status(folder)
+        if status["state"] == "none":
+            raise NotFoundError("Unknown training set")
+        return status
+
+    def training_file(self, set_id: str, name: str = "bubbles-synthetic.zip") -> Path:
+        if self.training_status(set_id)["state"] != "done":
+            raise NotFoundError("The training set is not ready")
+        path = self.training / set_id / name
+        if not path.is_file():
+            raise NotFoundError("Unknown file")
+        return path
+
+    def cancel_training_set(self, set_id: str) -> dict:
+        return self._cancel_task(self.training / _check_id(set_id))
+
+    def list_training_sets(self) -> list[dict]:
+        items = [
+            self._task_status(folder)
+            for folder in self.training.iterdir()
+            if ID.match(folder.name) and (folder / "status.json").exists()
+        ]
+        return sorted(items, key=lambda s: s["created_at"], reverse=True)
+
+    # ------------------------------------------------------- background tasks
+    def _start_task(
+        self,
+        folder: Path,
+        work: Callable[[Callable[[float], None], threading.Event], dict],
+        **extra,
+    ) -> dict:
+        """Run ``work(progress, cancel)`` on the task queue; its dict lands in the status."""
+        folder.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            current = self._tasks.get(folder)
+            if current and current["state"] in ("queued", "running"):
+                raise ConflictError("Already running")
+            status = {
+                "state": "queued",
+                "progress": 0.0,
+                "error": None,
+                "created_at": time.time(),
+                "finished_at": None,
+                **extra,
+            }
+            self._tasks[folder] = status
+            cancel = self._task_cancel[folder] = threading.Event()
+        self._save_task(folder)
+
+        def progress(fraction: float) -> None:
+            with self._lock:
+                status.update(state="running", progress=round(fraction, 4))
+
+        def run() -> None:
+            progress(0.0)
+            try:
+                info = work(progress, cancel)
+                outcome = {"state": "done", "progress": 1.0, **info}
+            except (ExportCancelled, InterruptedError):
+                outcome = {"state": "cancelled"}
+            except Exception as exc:  # reported to the user
+                outcome = {"state": "failed", "error": str(exc)}
+            with self._lock:
+                status.update(outcome, finished_at=time.time())
+            self._save_task(folder)
+
+        self._task_executor.submit(run)
+        return dict(status)
+
+    def _task_status(self, folder: Path) -> dict:
+        with self._lock:
+            if folder in self._tasks:
+                return dict(self._tasks[folder])
+        path = folder / "status.json"
+        if path.exists():
+            return json.loads(path.read_text())
+        return {"state": "none", "progress": 0.0, "error": None}
+
+    def _cancel_task(self, folder: Path) -> dict:
+        with self._lock:
+            event = self._task_cancel.get(folder)
+        if event is not None:
+            event.set()
+        return self._task_status(folder)
+
+    def _save_task(self, folder: Path) -> None:
+        with self._lock:
+            if folder not in self._tasks:  # dropped meanwhile (e.g. re-analysis)
+                return
+            data = json.dumps(self._tasks[folder])
+        if folder.exists():
+            (folder / "status.json").write_text(data)
+
     # ----------------------------------------------------------------- helpers
     def _update(self, job_id: str, **changes) -> None:
         with self._lock:
@@ -270,9 +438,11 @@ class Store:
         (self.jobs / job_id / "status.json").write_text(data)
 
     def _recover(self) -> None:
-        """Jobs interrupted by a restart are marked failed."""
-        for folder in self.jobs.iterdir():
-            path = folder / "status.json"
+        """Jobs and tasks interrupted by a restart are marked failed."""
+        paths = [folder / "status.json" for folder in self.jobs.iterdir()]
+        paths += [folder / "export" / "status.json" for folder in self.jobs.iterdir()]
+        paths += [folder / "status.json" for folder in self.training.iterdir()]
+        for path in paths:
             if path.exists():
                 status = json.loads(path.read_text())
                 if status["state"] in ("queued", "running"):
@@ -282,9 +452,10 @@ class Store:
                     path.write_text(json.dumps(status))
 
     def shutdown(self) -> None:
-        for event in self._cancel.values():
+        for event in [*self._cancel.values(), *self._task_cancel.values()]:
             event.set()
         self._executor.shutdown(wait=True, cancel_futures=True)
+        self._task_executor.shutdown(wait=True, cancel_futures=True)
 
 
 def demo_params(video: dict) -> AnalysisParams:
