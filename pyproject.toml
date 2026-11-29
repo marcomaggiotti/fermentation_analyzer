@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fermentation-analyzer"
+version = "0.1.0"
+description = "Web app that detects, counts and tracks gas bubbles in videos of fermenting liquids"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    # The detection engine: Detector interface, DetectionService, model backends.
+    # Pinned to a commit so analyses stay reproducible.
+    "detect-image-engine @ git+https://github.com/marcomaggiotti/detect_image_engine.git@4e3a64a4410c8b98aeae9f353011305a0ca94bd8",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "pydantic>=2.6",
+    "pydantic-settings>=2.7",
+    "python-multipart>=0.0.9",
+    "httpx>=0.27",
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "opencv-python-headless>=4.8",
+    "pillow>=10.0",
+]
+
+[project.optional-dependencies]
+# Fine-tuned YOLO / RT-DETR bubble models through the engine's ultralytics backend.
+yolo = [
+    "detect-image-engine[ultralytics] @ git+https://github.com/marcomaggiotti/detect_image_engine.git@4e3a64a4410c8b98aeae9f353011305a0ca94bd8",
+]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[project.scripts]
+fermentation-analyzer = "fermentation_analyzer.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["fermentation_analyzer*"]
+
+[tool.setuptools.package-data]
+fermentation_analyzer = ["web/static/*", "web/static/vendor/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
