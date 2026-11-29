@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Fermentation analyzer: uploaded videos, analyses, CLI output
+data/
+analysis/

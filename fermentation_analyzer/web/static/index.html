@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fermentation Bubble Analyzer</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/chart.umd.min.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <span class="mark" aria-hidden="true"></span>
+  <h1>Fermentation Bubble Analyzer</h1>
+  <span class="muted small" id="version"></span>
+  <nav>
+    <a href="docs">API docs</a>
+    <a href="engine/ui/" id="engine-link">Detection engine</a>
+  </nav>
+</header>
+
+<main>
+  <!-- 1. Video -->
+  <section class="card" id="step-video">
+    <h2><span class="step">1</span>Video</h2>
+    <p class="sub">A camera on a tripod filming the fermenting liquid through glass: a carboy, a fermenter window, a test tube, a glass of sparkling drink. Back lighting and slow motion help with small, fast bubbles.</p>
+    <label class="drop" id="drop">
+      <input type="file" id="file" accept="video/*">
+      <strong>Drop a video here or click to choose</strong>
+      <span class="muted small">MP4, MOV, AVI, MKV, WebM</span>
+    </label>
+    <div class="row" style="margin-top:12px">
+      <button id="demo">Use a demo video</button>
+      <span class="muted small">Synthetic fermentation with known truth (5 nucleation sites, 15 px/mm, 60 fps)</span>
+    </div>
+    <p class="hint" id="video-status"></p>
+    <div id="recent" class="hidden">
+      <h3 class="small muted" style="margin:14px 0 0">Recent analyses</h3>
+      <div class="jobs-list" id="jobs-list"></div>
+    </div>
+  </section>
+
+  <!-- 2. Setup -->
+  <section class="card hidden" id="step-setup">
+    <h2><span class="step">2</span>Set up the measurement</h2>
+    <p class="sub">Draw the region to analyse, place the counting line, calibrate the scale with an object of known size, then test the detector on a frame.</p>
+    <div class="setup">
+      <div>
+        <div class="toolbar">
+          <div class="segmented" role="group" aria-label="Drawing tool">
+            <button class="seg active" data-tool="roi">Region</button>
+            <button class="seg" data-tool="line">Counting line</button>
+            <button class="seg" data-tool="calibrate">Calibrate</button>
+          </div>
+          <button id="reset-roi" title="Analyse the whole frame">Whole frame</button>
+          <button id="test-detect">Test detection</button>
+          <span class="small" id="test-result"></span>
+        </div>
+        <div class="canvas-wrap"><canvas id="setup-canvas" width="640" height="360"></canvas></div>
+        <p class="hint" id="tool-hint">Drag on the image to select the region of interest.</p>
+        <div class="row">
+          <span class="small muted" style="min-width:90px">Frame <span id="frame-label">0</span></span>
+          <input type="range" id="frame-slider" min="0" max="0" value="0" style="flex:1">
+        </div>
+        <div class="callout hidden" id="calib-box">
+          <div class="row">
+            <span>Segment: <strong id="calib-px">–</strong> px. Real length</span>
+            <input type="number" id="calib-mm" step="any" min="0" placeholder="mm" style="width:90px">
+            <span>mm</span>
+            <button id="calib-apply" class="primary">Set scale</button>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <details class="group" open>
+          <summary>Scale &amp; timing</summary>
+          <div class="body fields">
+            <label class="f">Scale (px/mm)<input type="number" step="any" min="0" data-path="calibration.px_per_mm" placeholder="uncalibrated"></label>
+            <label class="f">Capture fps<input type="number" step="any" min="0" data-path="calibration.capture_fps" placeholder="from file"></label>
+            <label class="f">Start (s)<input type="number" step="any" min="0" data-path="sampling.start_s"></label>
+            <label class="f">End (s)<input type="number" step="any" min="0" data-path="sampling.end_s" placeholder="end"></label>
+            <label class="f">Every n-th frame<input type="number" step="1" min="1" data-path="sampling.stride"></label>
+            <label class="f">Max frames<input type="number" step="1" min="2" data-path="sampling.max_frames"></label>
+            <p class="small muted wide" style="margin:0">Set the capture fps for slow-motion clips: their files usually play at 30 fps.</p>
+          </div>
+        </details>
+
+        <details class="group" open>
+          <summary>Detector</summary>
+          <div class="body fields">
+            <label class="f wide">Model
+              <select data-path="detector.kind" id="detector-kind">
+                <option value="opencv">Built-in bubble detector (no training)</option>
+                <option value="engine">Engine model in-process (e.g. fine-tuned YOLO)</option>
+                <option value="remote">Remote detect_image_engine service</option>
+              </select>
+            </label>
+            <label class="f" data-kind="opencv">Min diameter (px)<input type="number" step="any" min="0" data-path="detector.min_diameter_px"></label>
+            <label class="f" data-kind="opencv">Max diameter (px)<input type="number" step="any" min="0" data-path="detector.max_diameter_px"></label>
+            <label class="f" data-kind="opencv">Sensitivity (σ)<input type="number" step="0.1" min="0.5" data-path="detector.sensitivity"></label>
+            <label class="f" data-kind="opencv">Min contrast<input type="number" step="1" min="0" data-path="detector.min_contrast"></label>
+            <label class="f" data-kind="opencv">Background
+              <select data-path="detector.background">
+                <option value="median">Moving bubbles (static camera)</option>
+                <option value="local">All bubbles (single frame)</option>
+              </select>
+            </label>
+            <label class="f" data-kind="opencv">Bubble look
+              <select data-path="detector.polarity">
+                <option value="both">Dark rim or bright</option>
+                <option value="dark">Darker than liquid</option>
+                <option value="bright">Brighter than liquid</option>
+              </select>
+            </label>
+            <label class="f" data-kind="opencv">Min circularity<input type="number" step="0.05" min="0" max="1" data-path="detector.min_circularity"></label>
+            <label class="f check" data-kind="opencv"><input type="checkbox" data-path="detector.split_touching">Split touching</label>
+            <label class="f" data-kind="engine">Backend<input type="text" data-path="detector.engine_backend"></label>
+            <label class="f" data-kind="engine">Arch<input type="text" data-path="detector.engine_arch" placeholder="yolo / rtdetr"></label>
+            <label class="f wide" data-kind="engine">Weights<input type="text" data-path="detector.engine_weights" placeholder="runs/bubbles-v1/weights/best.pt"></label>
+            <label class="f" data-kind="engine">Device<input type="text" data-path="detector.device" placeholder="auto"></label>
+            <label class="f" data-kind="engine">Input size<input type="number" step="32" min="64" data-path="detector.image_size"></label>
+            <label class="f wide" data-kind="remote">Engine URL<input type="url" data-path="detector.engine_url" placeholder="http://localhost:8000"></label>
+            <label class="f" data-kind="engine remote">Classes<input type="text" data-path="detector.classes" placeholder="bubble"></label>
+            <label class="f" data-kind="engine remote">Confidence<input type="number" step="0.05" min="0" max="1" data-path="detector.confidence"></label>
+            <label class="f">Process width (px)<input type="number" step="1" min="64" data-path="sampling.process_width" placeholder="full"></label>
+          </div>
+        </details>
+
+        <details class="group">
+          <summary>Tracking</summary>
+          <div class="body fields">
+            <label class="f">Max jump (px)<input type="number" step="any" min="0" data-path="tracking.max_jump_px" placeholder="auto"></label>
+            <label class="f">Max missed frames<input type="number" step="1" min="0" data-path="tracking.max_gap"></label>
+            <label class="f">Min track length<input type="number" step="1" min="2" data-path="tracking.min_track_length"></label>
+            <label class="f">Size tolerance (×)<input type="number" step="0.1" min="1.1" data-path="tracking.size_tolerance"></label>
+          </div>
+        </details>
+
+        <details class="group">
+          <summary>Liquid</summary>
+          <div class="body fields">
+            <label class="f wide">Preset
+              <select id="liquid-preset">
+                <option value="">Custom</option>
+                <option value="beer_wort">Beer wort (fermenting)</option>
+                <option value="wine_must">Wine must</option>
+                <option value="cider">Cider</option>
+                <option value="kombucha">Kombucha</option>
+                <option value="sparkling_wine">Sparkling wine (glass)</option>
+                <option value="water">Water</option>
+              </select>
+            </label>
+            <label class="f">Density (kg/m³)<input type="number" step="any" data-path="liquid.density_kg_m3"></label>
+            <label class="f">Viscosity (mPa·s)<input type="number" step="any" data-path="liquid.viscosity_mpa_s"></label>
+            <label class="f">Surface tension (mN/m)<input type="number" step="any" data-path="liquid.surface_tension_mn_m"></label>
+            <label class="f">Temperature (°C)<input type="number" step="any" data-path="liquid.temperature_c"></label>
+            <label class="f">Pressure (kPa)<input type="number" step="any" data-path="liquid.pressure_kpa"></label>
+          </div>
+        </details>
+
+        <button class="primary" id="run" style="width:100%;justify-content:center;padding:10px">Analyse video</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Progress -->
+  <section class="card hidden" id="step-progress">
+    <h2><span class="step">3</span>Analysing</h2>
+    <div class="progress"><div id="progress-bar"></div></div>
+    <div class="row"><span id="progress-text" class="muted">Queued</span><button id="cancel" style="margin-left:auto">Cancel</button></div>
+  </section>
+
+  <!-- 4. Results -->
+  <section class="hidden" id="results">
+    <section class="card">
+      <h2><span class="step">4</span>Results <span class="muted small" id="results-meta"></span></h2>
+      <p class="sub" id="results-units"></p>
+      <div id="kpis"></div>
+    </section>
+
+    <section class="card">
+      <div class="row" style="justify-content:space-between">
+        <h2 style="margin:0">Bubbles on the video</h2>
+        <div class="segmented" role="group" aria-label="View">
+          <button class="seg active" data-view="tracked">Tracked frames</button>
+          <button class="seg" data-view="map">Trajectory map</button>
+        </div>
+      </div>
+      <p class="sub small" id="viewer-desc" style="margin-top:6px">Each tracked bubble has its own colour and number, with its recent path. Grey circles: detections not linked to a track (noise or very short-lived).</p>
+      <div class="viewer" id="viewer-tracked">
+        <img id="viewer-img" alt="Annotated frame">
+        <div class="controls">
+          <button id="play" aria-label="Play">▶</button>
+          <input type="range" id="viewer-slider" min="0" max="0" value="0" aria-label="Frame">
+          <span class="small muted" id="viewer-time" style="min-width:110px"></span>
+          <label class="f check small"><input type="checkbox" id="opt-trails" checked>Trails</label>
+          <label class="f check small"><input type="checkbox" id="opt-labels" checked>Numbers</label>
+          <label class="f check small"><input type="checkbox" id="opt-untracked" checked>Untracked</label>
+        </div>
+      </div>
+      <div class="viewer hidden" id="viewer-map">
+        <img id="map-img" alt="Trajectory map">
+        <p class="small muted" style="margin:0">Every moving bubble's path, coloured by rise velocity. Magenta rings: nucleation sites. White circles: bubbles attached to the glass.</p>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Charts</h2>
+      <div class="charts">
+        <div class="chart">
+          <header><div><h4 id="c-time-title">Bubbles in view</h4><p class="desc" id="c-time-desc">Tracked bubbles per frame</p></div>
+            <select id="c-time-metric" aria-label="Metric">
+              <option value="tracked">Bubbles in view</option>
+              <option value="void">Void fraction</option>
+              <option value="detections">Raw detections</option>
+            </select></header>
+          <div class="plot"><canvas id="c-time"></canvas></div>
+        </div>
+        <div class="chart">
+          <header><div><h4 id="c-activity-title">Activity</h4><p class="desc" id="c-activity-desc"></p></div>
+            <select id="c-activity-metric" aria-label="Metric">
+              <option value="crossings_per_s">Line crossings per second</option>
+              <option value="births_per_s">New bubbles per second</option>
+              <option value="gas_flux_ml_min">Gas flux (mL/min)</option>
+              <option value="mean_rise_velocity">Mean rise velocity</option>
+              <option value="mean_count">Bubbles in view</option>
+            </select></header>
+          <div class="plot"><canvas id="c-activity"></canvas></div>
+        </div>
+        <div class="chart">
+          <header><div><h4>Size distribution</h4><p class="desc" id="c-size-desc">Bubbles per diameter class</p></div></header>
+          <div class="plot"><canvas id="c-size"></canvas></div>
+        </div>
+        <div class="chart">
+          <header><div><h4>Rise velocity distribution</h4><p class="desc" id="c-vel-desc">Bubbles per velocity class</p></div></header>
+          <div class="plot"><canvas id="c-vel"></canvas></div>
+        </div>
+        <div class="chart">
+          <header><div><h4>Rise velocity vs diameter</h4><p class="desc" id="c-scatter-desc">One dot per bubble</p></div></header>
+          <div class="plot"><canvas id="c-scatter"></canvas></div>
+        </div>
+        <div class="chart">
+          <header><div><h4 id="c-profile-title">Along the height</h4><p class="desc">Median over all observations, from the bottom of the region</p></div>
+            <select id="c-profile-metric" aria-label="Metric">
+              <option value="rise_velocity">Rise velocity</option>
+              <option value="diameter">Diameter</option>
+            </select></header>
+          <div class="plot"><canvas id="c-profile"></canvas></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="split">
+        <div>
+          <h2>Nucleation sites</h2>
+          <p class="sub small">Places where bubbles keep appearing inside the region (fibres, scratches, yeast clusters), with their emission rate. A low interval CV means a regular bubble train.</p>
+          <div class="table-wrap" style="max-height:300px"><table id="sites-table"></table></div>
+        </div>
+        <div>
+          <h2>Recompute</h2>
+          <p class="sub small">Change the scale, timing, counting line, tracking or liquid without detecting again.</p>
+          <div class="fields" id="re-fields">
+            <label class="f">Scale (px/mm)<input type="number" step="any" min="0" data-re="calibration.px_per_mm" placeholder="uncalibrated"></label>
+            <label class="f">Capture fps<input type="number" step="any" min="0" data-re="calibration.capture_fps" placeholder="from file"></label>
+            <label class="f">Counting line y (px)<input type="number" step="any" min="0" data-re="counting_line_y" placeholder="middle"></label>
+            <label class="f">Max jump (px)<input type="number" step="any" min="0" data-re="tracking.max_jump_px" placeholder="auto"></label>
+            <label class="f">Max missed frames<input type="number" step="1" min="0" data-re="tracking.max_gap"></label>
+            <label class="f">Min track length<input type="number" step="1" min="2" data-re="tracking.min_track_length"></label>
+            <label class="f">Viscosity (mPa·s)<input type="number" step="any" data-re="liquid.viscosity_mpa_s"></label>
+            <label class="f">Density (kg/m³)<input type="number" step="any" data-re="liquid.density_kg_m3"></label>
+            <label class="f">Surface tension (mN/m)<input type="number" step="any" data-re="liquid.surface_tension_mn_m"></label>
+            <label class="f">Temperature (°C)<input type="number" step="any" data-re="liquid.temperature_c"></label>
+          </div>
+          <div class="row" style="margin-top:10px"><button class="primary" id="recompute">Recompute</button><span class="small muted" id="re-status"></span></div>
+          <h2 style="margin-top:18px">Downloads</h2>
+          <div class="downloads" id="downloads"></div>
+          <p class="small muted">The YOLO dataset holds the frames and tracked bubbles as labels, ready to correct and fine-tune a bubble model with the detection engine.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row" style="justify-content:space-between">
+        <h2 style="margin:0">Bubbles</h2>
+        <span class="small muted" id="tracks-count"></span>
+      </div>
+      <p class="sub small" style="margin-top:6px">One row per tracked bubble. Click a column to sort. Positions in pixels.</p>
+      <div class="table-wrap"><table id="tracks-table"></table></div>
+      <button id="tracks-more" class="hidden" style="margin-top:8px">Show all</button>
+    </section>
+  </section>
+</main>
+</body>
+</html>
