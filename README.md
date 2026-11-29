@@ -14,11 +14,28 @@ can replace the built-in detector without code changes.
 
 ## Quick start
 
+Python 3.10 or newer, and [Git](https://git-scm.com/downloads) (pip fetches the detection
+engine from GitHub).
+
+Linux / macOS:
+
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-uvicorn fermentation_analyzer.web.app:app --port 8080
+python -m pip install -e ".[dev]"
+python -m uvicorn fermentation_analyzer.web.app:app --port 8080
 ```
+
+Windows (PowerShell):
+
+```powershell
+py -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev]"
+.venv\Scripts\python -m uvicorn fermentation_analyzer.web.app:app --port 8080
+```
+
+Calling `python -m uvicorn` rather than `uvicorn` works even when pip's script folder is
+not on the PATH, which is the default with the Microsoft Store Python. In PyCharm, select
+`.venv` as the project interpreter and its terminal will use it.
 
 Open http://localhost:8080, click **Use a demo video** (a synthetic fermentation with known
 ground truth) or drop your own video, then:
@@ -36,10 +53,12 @@ ground truth) or drop your own video, then:
 Command line, without the web app:
 
 ```bash
-fermentation-analyzer analyze my_video.mp4 --px-per-mm 12.5 --out results/
-fermentation-analyzer demo-video demo.mp4 --duration 10
-fermentation-analyzer serve --port 8080
+python -m fermentation_analyzer.cli analyze my_video.mp4 --px-per-mm 12.5 --out results/
+python -m fermentation_analyzer.cli demo-video demo.mp4 --duration 10
+python -m fermentation_analyzer.cli serve --port 8080
 ```
+
+(`fermentation-analyzer …` is the same command when pip's script folder is on the PATH.)
 
 ## How it uses detect_image_engine
 
