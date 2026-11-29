@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Collection
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from urllib.parse import parse_qsl
 
 import cv2
@@ -32,6 +32,17 @@ from app.detectors import Detection, Detector, DetectorConfig
 from PIL import Image
 
 LABEL = "bubble"
+
+
+@dataclass(frozen=True)
+class BubbleDetection(Detection):
+    """A :class:`Detection` that also carries the bubble's outline.
+
+    ``contour`` is a closed polygon, (k, 2) float32 pixel coordinates of the input
+    image. The engine's HTTP API ignores it; the analyzer stores and draws it.
+    """
+
+    contour: np.ndarray | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -76,6 +87,7 @@ class Blob:
     area: float
     circularity: float
     confidence: float
+    contour: np.ndarray | None = field(default=None, compare=False, repr=False)
 
     @property
     def box(self) -> tuple[float, float, float, float]:
@@ -148,7 +160,13 @@ class OpenCVBubbleDetector(Detector):
         blobs = [b for b in self.find_blobs(to_gray(image)) if b.confidence >= min_confidence]
         blobs.sort(key=lambda b: b.confidence, reverse=True)
         return [
-            Detection(label=LABEL, class_id=0, confidence=round(b.confidence, 4), box=b.box)
+            BubbleDetection(
+                label=LABEL,
+                class_id=0,
+                confidence=round(b.confidence, 4),
+                box=b.box,
+                contour=b.contour,
+            )
             for b in blobs[: self.config.max_detections]
         ]
 
@@ -319,7 +337,8 @@ class OpenCVBubbleDetector(Detector):
         if not p.min_diameter <= diameter <= p.max_diameter:
             return None
         contours, _ = cv2.findContours(piece, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        perimeter = max(cv2.arcLength(max(contours, key=cv2.contourArea), True), 1.0)
+        outline = max(contours, key=cv2.contourArea)
+        perimeter = max(cv2.arcLength(outline, True), 1.0)
         circularity = min(1.0, 4 * math.pi * area / (perimeter + math.pi) ** 2 * 1.15)
         if circularity < p.min_circularity:
             return None
@@ -329,12 +348,26 @@ class OpenCVBubbleDetector(Detector):
         height = 4 * math.sqrt(max(moments["mu02"] / area - 1 / 12, 0.25))
         snr = peak / threshold
         confidence = (1 - math.exp(-1.5 * snr)) * (0.55 + 0.45 * circularity)
+        cx, cy = moments["m10"] / area, moments["m01"] / area
         return Blob(
-            cx=x0 + moments["m10"] / area,
-            cy=y0 + moments["m01"] / area,
+            cx=x0 + cx,
+            cy=y0 + cy,
             width=width,
             height=height,
             area=area,
             circularity=circularity,
             confidence=min(confidence, 1.0),
+            contour=_outline(outline, cx, cy) + np.float32([x0, y0]),
         )
+
+
+def _outline(contour: np.ndarray, cx: float, cy: float) -> np.ndarray:
+    """Simplified polygon on the blob's outer edge.
+
+    The traced contour joins the centres of the boundary pixels, half a pixel
+    inside the edge: push each vertex out by 0.5 px from the centroid.
+    """
+    points = cv2.approxPolyDP(contour, 0.5, True).reshape(-1, 2).astype(np.float32)
+    offset = points - np.float32([cx, cy])
+    distance = np.maximum(np.hypot(offset[:, 0], offset[:, 1]), 1e-3)[:, None]
+    return points + offset / distance * 0.5

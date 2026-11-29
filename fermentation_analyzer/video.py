@@ -118,6 +118,10 @@ class FrameTransform:
             crop = cv2.resize(crop, self.size, interpolation=cv2.INTER_AREA)
         return crop
 
+    def points_to_original(self, points: np.ndarray) -> np.ndarray:
+        """(k, 2) points in processed pixels -> original pixels."""
+        return np.asarray(points, np.float32) / self.scale + np.float32([self.x0, self.y0])
+
     def to_original(self, box: tuple[float, float, float, float]) -> tuple[float, ...]:
         """Box (x1, y1, x2, y2) in processed pixels -> (cx, cy, w, h) in original pixels."""
         x1, y1, x2, y2 = (value / self.scale for value in box)
